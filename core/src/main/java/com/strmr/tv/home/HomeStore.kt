@@ -139,7 +139,11 @@ class HomeStore(private val scope: CoroutineScope, val view: String = HomeViews.
         checksRunning++
         try {
             val current = ApiClient.homeRevision()
-            if (current != null && current != known) return load()
+            if (current != null && current != known) {
+                // Something Home shows changed on the server (an admin edit too): read settings anew.
+                com.strmr.tv.api.ReadCache.clear()
+                return load()
+            }
             val retry = plan.filter { it.id in failed || (it.id in calendarPending && calendarRetry?.isActive != true) }
             if (retry.isNotEmpty()) loadRows(retry, generation)
         } finally {

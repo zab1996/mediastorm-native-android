@@ -36,8 +36,8 @@ private data class LiveStart(
 )
 
 /** The profile's settings document, read raw so writes keep every field this app doesn't model. */
-private suspend fun ApiClient.userSettingsObject(): JsonObject =
-    json.parseToJsonElement(sendRaw("GET", "$profilePath/settings")) as? JsonObject ?: JsonObject(emptyMap())
+private suspend fun ApiClient.userSettingsObject(fresh: Boolean = false): JsonObject =
+    json.parseToJsonElement(sendRaw("GET", "$profilePath/settings", fresh = fresh)) as? JsonObject ?: JsonObject(emptyMap())
 
 /** The profile's `liveTV` favorites and hidden channels, from user settings. */
 suspend fun ApiClient.liveChannelLists(): Pair<List<String>, List<String>> {
@@ -51,7 +51,7 @@ suspend fun ApiClient.liveChannelLists(): Pair<List<String>, List<String>> {
  * re-read and only these keys change (as the Expo app does).
  */
 suspend fun ApiClient.saveLiveChannelLists(favorites: List<String>, hidden: List<String>) {
-    val settings = userSettingsObject()
+    val settings = userSettingsObject(fresh = true)
     val live = (settings["liveTV"] as? JsonObject ?: JsonObject(emptyMap())).toMutableMap()
     live["favoriteChannels"] = buildJsonArray { favorites.forEach { add(JsonPrimitive(it)) } }
     live["hiddenChannels"] = buildJsonArray { hidden.forEach { add(JsonPrimitive(it)) } }

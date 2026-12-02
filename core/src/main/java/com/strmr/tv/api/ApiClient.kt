@@ -67,6 +67,7 @@ object ApiClient {
         set(value) {
             val old = field
             field = value
+            if (value?.username != old?.username) ReadCache.clear()
             if (value != null && value != old) value.save()
         }
     @Volatile var profileId: String = "default"
@@ -105,6 +106,7 @@ object ApiClient {
     val profilePath: String get() = "/api/users/${segment(profileId)}"
 
     fun activate(profileId: String, profileName: String? = null) {
+        ReadCache.clear()
         this.profileId = profileId
         this.profileName = profileName
         unlocks.keepOnly(profileId)
@@ -187,12 +189,37 @@ object ApiClient {
         timeoutMs: Long = 30_000,
         encodedQuery: String? = null,
         headers: Map<String, String> = emptyMap(),
+        /** Skip [ReadCache]: the caller writes the document back whole and needs the server's copy. */
+        fresh: Boolean = false,
     ): String {
         if (method == "GET") SportsFixtures.response(path)?.let { return it }
         val prepared = Prepared(method, url(path, query, encodedQuery), body?.toString(), timeoutMs)
         prepared.headers.putAll(headers)
         prepared.headers["X-Client-ID"] = Config.clientId
         remoteCredential?.let { prepared.headers["X-Remote-Access-Credential"] = it }
+        if (!fresh && ReadCache.cacheable(method, path)) {
+            // Shared without prompting; a caller that would prompt for a locked profile asks again itself.
+            try {
+                return ReadCache.get("$authorized ${prepared.url}", scope) { sendPrepared(prepared, path, query, body, authorized, false) }
+            } catch (e: ApiError) {
+                if (!e.isProfileLocked || !promptOnLock) throw e
+                return sendPrepared(prepared, path, query, body, authorized, true)
+            }
+        }
+        if (method == "GET" || ReadCache.keepsCache(path)) return sendPrepared(prepared, path, query, body, authorized, promptOnLock)
+        // A change on the server: nothing read before it is reused after it.
+        ReadCache.clear()
+        try {
+            return sendPrepared(prepared, path, query, body, authorized, promptOnLock)
+        } finally {
+            ReadCache.clear()
+        }
+    }
+
+    private suspend fun sendPrepared(
+        prepared: Prepared, path: String, query: Map<String, String>, body: JsonElement?,
+        authorized: Boolean, promptOnLock: Boolean,
+    ): String {
         if (!authorized) return perform(prepared)
 
         val named = profileIds(path, query, body as? JsonObject)

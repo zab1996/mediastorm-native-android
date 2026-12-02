@@ -35,7 +35,7 @@ suspend fun ApiClient.reportDisplayCapabilities() {
     val path = "/api/clients/${segment(Config.clientId)}/settings"
     val query = mapOf("userId" to profileId)
     try {
-        val stored = json.parseToJsonElement(sendRaw("GET", path, query, promptOnLock = false, timeoutMs = 10_000)) as? JsonObject
+        val stored = json.parseToJsonElement(sendRaw("GET", path, query, promptOnLock = false, timeoutMs = 10_000, fresh = true)) as? JsonObject
             ?: JsonObject(emptyMap())
         val adaptive = stored["adaptivePlayback"] as? JsonObject
         fun flag(key: String) = runCatching { adaptive?.get(key)?.jsonPrimitive?.booleanOrNull }.getOrNull()
