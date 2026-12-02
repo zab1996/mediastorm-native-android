@@ -20,6 +20,8 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.withContext
 
 /** A place on Home: a row of cards, or the place a row holds while it loads or after it failed. */
 sealed interface HomeSlot {
@@ -68,6 +70,12 @@ class HomeStore(private val scope: CoroutineScope, val view: String = HomeViews.
     private val calendarPending = mutableSetOf<String>()
     private var calendarRetries = 0
     private var calendarRetry: Job? = null
+    /** The first load in this process tries the snapshot of the last Home first ([HomeSnapshot]). */
+    private var snapshotTried = false
+    /** Rows drawn from the snapshot and not yet answered by the server: they load like empty rows. */
+    private val replayed = mutableSetOf<String>()
+    /** What the current full load's answers were, saved as the next launch's snapshot. */
+    private var recording: HomeSnapshot? = null
 
     init {
         // Hiding, showing or reordering a row in Settings › Home Layout republishes.
@@ -94,6 +102,10 @@ class HomeStore(private val scope: CoroutineScope, val view: String = HomeViews.
     }
 
     private suspend fun loadNow() {
+        if (!snapshotTried && settings == null) {
+            snapshotTried = true
+            replaySnapshot()
+        }
         val gen = ++generation
         calendarRetry?.cancel()
         calendarRetries = 0
@@ -101,8 +113,9 @@ class HomeStore(private val scope: CoroutineScope, val view: String = HomeViews.
         scope.launch { HiddenItemsStore.ensureLoaded() }
         scope.launch { SetAsideStore.refresh() }
         val rev = scope.async { ApiClient.homeRevision() }
+        val record = HomeSnapshot.recording()
         val loaded = try {
-            ApiClient.homeSettings(view)
+            withContext(record) { ApiClient.homeSettings(view) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -122,8 +135,48 @@ class HomeStore(private val scope: CoroutineScope, val view: String = HomeViews.
         val skipped = loaded.shelves.filter { c -> c.enabled == true && plan.none { it.id == c.id } }.map { it.id }
         AppLog.i("Home", "view $view: shelves: ${plan.joinToString { it.id }}" + if (skipped.isEmpty()) "" else "; not supported: ${skipped.joinToString()}")
         rows.keys.retainAll(plan.map { it.id }.toSet())
+        recording = record
         // Rows load top first, in this device's order.
         loadRows(HomeLayoutStore.ordered(plan) { it.id }, gen)
+    }
+
+    /**
+     * The last Home this profile saw, drawn from its saved answers before the server answers
+     * (no network). Each row is then replaced as the real load brings it in.
+     */
+    private suspend fun replaySnapshot() {
+        val started = System.currentTimeMillis()
+        val snapshot = HomeSnapshot.replaying(view) ?: return
+        val loaded = runCatching { withContext(snapshot) { ApiClient.homeSettings(view) } }.getOrNull() ?: return
+        if (loaded.view != view) return
+        val planned = PlannedShelf.plan(loaded, AppSession.profile.value)
+        val effective = loaded.copy(excludeUpcomingFromContinue = HomeLayoutStore.excludesUpcoming(loaded.excludeUpcomingFromContinue))
+        val replayScope = CoroutineScope(scope.coroutineContext + SupervisorJob() + snapshot)
+        val context = HomeContext(effective, planned, replayScope)
+        val loadedRows = planned.map { shelf ->
+            replayScope.async {
+                // The complete form when it was saved, else the first cards.
+                runCatching { shelf.load(context, ShelfPhase.COMPLETE) }
+                    .recoverCatching { shelf.load(context, ShelfPhase.CARDS) }.getOrNull()
+            }
+        }.awaitAll()
+        replayScope.cancel()
+        if (settings != null) return
+        settings = loaded
+        plan = planned
+        HomeViewStore.update(loaded.views)
+        com.strmr.tv.ui.settings.BadgeSettings.updateServer(loaded.badgeVisibility)
+        publishLayout()
+        planned.zip(loadedRows).forEach { (shelf, row) ->
+            if (row != null && row.cards.isNotEmpty()) {
+                rows[shelf.id] = row
+                replayed += shelf.id
+            }
+        }
+        revealed = true
+        publish()
+        if (slots.any { it is HomeSlot.Shelf }) isLoading = false
+        AppLog.i("Home", "view $view: snapshot drew ${replayed.size} rows in ${System.currentTimeMillis() - started} ms")
     }
 
     /** Tells Settings › Home Layout this view's profile layout and rows (on load, and on returning to the view). */
@@ -184,13 +237,13 @@ class HomeStore(private val scope: CoroutineScope, val view: String = HomeViews.
             isLoading = false
             return
         }
-        val loadScope = CoroutineScope(scope.coroutineContext + SupervisorJob())
+        val loadScope = CoroutineScope(scope.coroutineContext + SupervisorJob() + (recording ?: kotlin.coroutines.EmptyCoroutineContext))
         // This device's upcoming-episodes choice over the profile's.
         val effective = settings.copy(excludeUpcomingFromContinue = HomeLayoutStore.excludesUpcoming(settings.excludeUpcomingFromContinue))
         val context = HomeContext(effective, planned, loadScope)
         revealed = slots.isNotEmpty()
         // A row already showing cards reloads straight to its complete form.
-        val phases = planned.associate { it.id to if (rows[it.id] == null) ShelfPhase.CARDS else ShelfPhase.COMPLETE }
+        val phases = planned.associate { it.id to if (rows[it.id] == null || it.id in replayed) ShelfPhase.CARDS else ShelfPhase.COMPLETE }
         planned.forEach {
             completions.remove(it.id)?.cancel()
             failed -= it.id
@@ -213,6 +266,7 @@ class HomeStore(private val scope: CoroutineScope, val view: String = HomeViews.
                 if (gen != generation) return@async
                 loading -= shelf.id
                 result.onSuccess { row ->
+                    replayed -= shelf.id
                     calendarPending -= shelf.id
                     if (row == null) rows -= shelf.id else rows[shelf.id] = row
                     AppLog.i("Home", "${shelf.id}: ${row?.cards?.size ?: 0} cards${row?.kinds ?: ""} in ${System.currentTimeMillis() - started} ms")
@@ -247,6 +301,7 @@ class HomeStore(private val scope: CoroutineScope, val view: String = HomeViews.
         publish()
         // Complete passes wait for every row's first cards, so none queues ahead of an empty row.
         toComplete.forEach { complete(it, context, gen) }
+        recording?.save(view)
         // The home screen's rows follow the All view's load (and its Continue Watching fetch).
         if (view == HomeViews.ALL) com.strmr.tv.launcher.LauncherSync.homeLoaded(context.loadedContinueWatching(), settings.hideWatched)
         // Nothing to show at all: the page shows the error instead of a column of failed rows.
@@ -260,7 +315,7 @@ class HomeStore(private val scope: CoroutineScope, val view: String = HomeViews.
      * row the rest of its cards) behind its first cards. A failure keeps the first cards.
      */
     private fun complete(shelf: PlannedShelf, context: HomeContext, gen: Int) {
-        completions[shelf.id] = scope.launch {
+        completions[shelf.id] = scope.launch(recording ?: kotlin.coroutines.EmptyCoroutineContext) {
             val started = System.currentTimeMillis()
             // A few at a time: each can take a while on a cold server and holds a connection.
             val row = completing.withPermit {
@@ -273,6 +328,7 @@ class HomeStore(private val scope: CoroutineScope, val view: String = HomeViews.
             rows[shelf.id] = row
             completions -= shelf.id
             publish()
+            recording?.save(view)
         }
     }
 

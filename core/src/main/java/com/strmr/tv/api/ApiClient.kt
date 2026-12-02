@@ -3,6 +3,7 @@ package com.strmr.tv.api
 import com.strmr.tv.app.Config
 import com.strmr.tv.auth.AuthSession
 import com.strmr.tv.auth.ProfileUnlockStore
+import com.strmr.tv.home.HomeSnapshot
 import java.io.IOException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
@@ -192,6 +193,19 @@ object ApiClient {
         /** Skip [ReadCache]: the caller writes the document back whole and needs the server's copy. */
         fresh: Boolean = false,
     ): String {
+        // Home's snapshot ([HomeSnapshot]): answered from disk while replaying, captured while recording.
+        val snapshot = if (method == "GET") kotlin.coroutines.coroutineContext[HomeSnapshot] else null
+        val key = snapshot?.let { HomeSnapshot.key(url(path, query, encodedQuery)) }
+        if (snapshot != null && key != null && snapshot.replaying) return snapshot.bodies[key] ?: throw HomeSnapshot.Miss(key)
+        val result = sendLive(method, path, query, body, authorized, promptOnLock, timeoutMs, encodedQuery, headers, fresh)
+        if (snapshot != null && key != null) snapshot.bodies[key] = result
+        return result
+    }
+
+    private suspend fun sendLive(
+        method: String, path: String, query: Map<String, String>, body: JsonElement?, authorized: Boolean,
+        promptOnLock: Boolean, timeoutMs: Long, encodedQuery: String?, headers: Map<String, String>, fresh: Boolean,
+    ): String {
         if (method == "GET") SportsFixtures.response(path)?.let { return it }
         val prepared = Prepared(method, url(path, query, encodedQuery), body?.toString(), timeoutMs)
         prepared.headers.putAll(headers)
@@ -363,6 +377,7 @@ object ApiClient {
 
     /** Drops the session and the profile unlocks bound to it. */
     fun forgetSession() {
+        HomeSnapshot.clearAll()
         session = null
         AuthSession.clear()
         unlocks.removeAll()
