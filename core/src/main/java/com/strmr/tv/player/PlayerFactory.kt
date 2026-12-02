@@ -67,5 +67,11 @@ object PlayerFactory {
                 else C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF,
             )
             .build()
+            .also { player ->
+                player.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+                    override fun onRenderedFirstFrame(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, output: Any, renderTimeMs: Long) =
+                        com.strmr.tv.diagnostics.PerfLog.mark("first_frame")
+                })
+            }
     }
 }

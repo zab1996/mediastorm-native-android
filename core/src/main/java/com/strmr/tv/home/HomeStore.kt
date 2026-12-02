@@ -248,6 +248,7 @@ class HomeStore(private val scope: CoroutineScope, val view: String = HomeViews.
         // Nothing to show at all: the page shows the error instead of a column of failed rows.
         loadError = if (slots.none { it is HomeSlot.Shelf }) failure?.message else null
         isLoading = false
+        if (view == HomeViews.ALL) com.strmr.tv.diagnostics.PerfLog.first("home_rows_done", "rows=${slots.count { it is HomeSlot.Shelf }}")
     }
 
     /**
@@ -328,6 +329,7 @@ class HomeStore(private val scope: CoroutineScope, val view: String = HomeViews.
             }
         }
         if (next != slots) slots = next
+        if (view == HomeViews.ALL && next.any { it is HomeSlot.Shelf }) com.strmr.tv.diagnostics.PerfLog.first("home_first_row")
     }
 
     private companion object {

@@ -140,6 +140,7 @@ class DetailsModel(val target: DetailsTarget) {
     val currentSeason: Season? get() = visibleSeasons.firstOrNull { it.number == selectedSeason } ?: visibleSeasons.firstOrNull()
 
     suspend fun load() {
+        com.strmr.tv.diagnostics.PerfLog.mark("details_open", target.name)
         try {
             val bundle = ApiClient.detailsBundle(target, pickedOrdering)
             if (target.isMovie) {
@@ -162,6 +163,7 @@ class DetailsModel(val target: DetailsTarget) {
             similar = bundle.similar.orEmpty().distinctBy { it.id }
             watchedOverrides.clear()
             loadError = null
+            com.strmr.tv.diagnostics.PerfLog.mark("details_loaded", target.name)
         } catch (e: Exception) {
             if (title == null) loadError = e.message
         }

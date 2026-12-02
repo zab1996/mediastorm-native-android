@@ -199,6 +199,7 @@ object PlaybackCoordinator {
         _resolving.value = request
         stage.value = "Starting…"
         detail.value = null
+        com.strmr.tv.diagnostics.PerfLog.mark("play_pressed", request.title.name)
         resolveJob = scope.launch {
             try {
                 val archive = ApiClient.liveCatchup(channel, program)
@@ -267,6 +268,7 @@ object PlaybackCoordinator {
                 } else {
                     val settings = async { runCatching { ApiClient.playbackSettings() }.getOrNull() }
                     val r = resolve()
+                    com.strmr.tv.diagnostics.PerfLog.mark("stream_resolved")
                     if (streamClaim?.invoke(request, r) == true) {
                         settings.cancel()
                         AppLog.i("Playback", "resolved stream claimed (cast)")
@@ -283,6 +285,7 @@ object PlaybackCoordinator {
                 }
                 stage.value = "Starting…"
                 detail.value = null
+                com.strmr.tv.diagnostics.PerfLog.mark("player_launch")
                 launchPlayer()
             } catch (e: CancellationException) {
                 throw e

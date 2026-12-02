@@ -94,6 +94,7 @@ object ApiClient {
         .dispatcher(Dispatcher().apply { maxRequestsPerHost = 16 })
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.SECONDS)
+        .eventListenerFactory(com.strmr.tv.diagnostics.PerfLog.http)
         .build()
 
     const val UNLOCK_HEADER = "X-Profile-Unlock"
